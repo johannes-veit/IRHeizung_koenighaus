@@ -44,7 +44,7 @@
     },
     {
       "type": "Label",
-      "caption": "Frostschutz AUTOMATIK: EIN <= 1 °C, AUS >= 3 °C. Bei Heizanforderung Geraetesollwert 5 °C als begrenzter Rueckfall. AUS deaktiviert nur die Regelung."
+      "caption": "Frostschutz parallel zur manuellen Bedienung: EIN <= 1 °C, AUS >= 3 °C nur bei eigenem Heizzyklus. Sollwert unveraendert. AUS deaktiviert nur die Regelung."
     }
   ],
   "actions": [

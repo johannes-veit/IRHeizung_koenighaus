@@ -23,7 +23,8 @@ class KoenighausSmartDual extends IPSModule
         $this->RegisterAttributeInteger('ScanCursor', 1);
         $this->RegisterAttributeInteger('NextScan', 0);
         $this->RegisterAttributeString('Identity', '');
-        $this->RegisterAttributeBoolean('FrostDemand', false);
+        $this->RegisterAttributeBoolean('FrostOwned', false);
+        $this->RegisterAttributeInteger('FrostOwnedSetpoint', 0);
         $this->RegisterTimer('Poll', 0, 'KSD_Poll($_IPS["TARGET"]);');
         $this->ConfigureProfiles();
         $this->RegisterVariableBoolean('Power', 'Heizung', '~Switch', 10);
@@ -56,14 +57,14 @@ class KoenighausSmartDual extends IPSModule
                 $this->WriteAttributeInteger('LastSuccess', 0);
                 $this->WriteAttributeInteger('Failures', 0);
                 $this->SetValue('FrostMode', false);
-                $this->WriteAttributeBoolean('FrostDemand', false);
+                $this->ReleaseFrostOwnership();
             }
             $this->WriteAttributeInteger('ScanCursor', 1);
             $this->WriteAttributeInteger('NextScan', 0);
             $this->WriteAttributeString('LastError', 'Warte auf erste Statusabfrage');
             if (!$this->ReadPropertyBoolean('EnableControl')) {
                 $this->SetValue('FrostMode', false);
-                $this->WriteAttributeBoolean('FrostDemand', false);
+                $this->ReleaseFrostOwnership();
             }
             $this->UpdateManualActions();
             $this->SetStatus(102);
@@ -93,7 +94,7 @@ class KoenighausSmartDual extends IPSModule
 
     private function UpdateManualActions(): void
     {
-        if ($this->ReadPropertyBoolean('EnableControl') && !$this->GetValue('FrostMode')) {
+        if ($this->ReadPropertyBoolean('EnableControl')) {
             $this->EnableAction('Power');
             $this->EnableAction('Setpoint');
         } else {
@@ -268,44 +269,55 @@ class KoenighausSmartDual extends IPSModule
         $this->PublishTile();
     }
 
-    // Caller holds the same semaphore as Poll and manual RequestAction.
-    // Always use a fresh, authenticated reading; do not write from cached values.
-    private function FrostWrite(array $before, int $dp, mixed $target): array
+    private function ReleaseFrostOwnership(): void
     {
-        if ($before[$dp] === $target) return $before;
+        $this->WriteAttributeBoolean('FrostOwned', false);
+        $this->WriteAttributeInteger('FrostOwnedSetpoint', 0);
+    }
+
+    // Same semaphore as Poll and RequestAction; frost may write only DP 1.
+    private function FrostWrite(array $before, bool $target): array
+    {
+        if ($before[1] === $target) return $before;
         if (!$this->ReadPropertyBoolean('EnableControl') || !$this->GetValue('FrostMode')) {
             throw new RuntimeException('Frostschutz nicht freigegeben.');
         }
         $session = $this->OpenSession($this->ReadAttributeString('CurrentIP'));
         try {
-            $session->WriteDP($dp, $target);
+            $session->WriteDP(1, $target);
         } finally {
             $session->Close();
         }
         IPS_Sleep(300);
         $after = $this->ReadDevice();
         $this->Record($after);
-        if ($after[$dp] !== $target) {
-            throw new RuntimeException('Frostschutz: Schreibbefehl nicht bestaetigt.');
+        if ($after[1] !== $target) {
+            throw new RuntimeException('Frostschutz: Schaltbefehl nicht bestaetigt.');
         }
         return $after;
     }
 
     private function ApplyFrost(array $dps): void
     {
-        $demand = KSD_FrostPolicy::Demand($dps[3], $this->ReadAttributeBoolean('FrostDemand'));
-        $this->WriteAttributeBoolean('FrostDemand', $demand);
-        if (!$demand) {
-            $this->FrostWrite($dps, 1, false);
-            return;
-        }
+        $plan = KSD_FrostPolicy::Plan(
+            $dps[3], $dps[1], $dps[2],
+            $this->ReadAttributeBoolean('FrostOwned'),
+            $this->ReadAttributeInteger('FrostOwnedSetpoint')
+        );
+        if (!$plan['owned'] && $this->ReadAttributeBoolean('FrostOwned')) $this->ReleaseFrostOwnership();
 
-        // Use the built-in thermostat at 5 C as a limited fallback if Symcon loses
-        // contact during a heating cycle. Do not turn on until this is confirmed.
-        $dps = $this->FrostWrite($dps, 2, KSD_FrostPolicy::FALLBACK_SETPOINT);
-        $demand = KSD_FrostPolicy::Demand($dps[3], $demand);
-        $this->WriteAttributeBoolean('FrostDemand', $demand);
-        $this->FrostWrite($dps, 1, $demand);
+        if ($plan['command'] === 'start') {
+            // Only confirmed automatic OFF -> ON grants ownership.
+            // If confirmation is lost, never assume that an ON state is ours.
+            $after = $this->FrostWrite($dps, true);
+            if ($after[2] === $dps[2]) {
+                $this->WriteAttributeInteger('FrostOwnedSetpoint', $after[2]);
+                $this->WriteAttributeBoolean('FrostOwned', true);
+            }
+        } elseif ($plan['command'] === 'stop') {
+            $this->FrostWrite($dps, false);
+            $this->ReleaseFrostOwnership();
+        }
     }
 
     private function SetFrostMode(bool $enabled): void
@@ -318,12 +330,12 @@ class KoenighausSmartDual extends IPSModule
                 if (!$this->ReadPropertyBoolean('EnableControl')) throw new RuntimeException('Schreibzugriffe nicht freigegeben.');
             }
             if ((bool)$this->GetValue('FrostMode') !== $enabled) {
-                // Starting in the hysteresis band means no heat demand.
-                $this->WriteAttributeBoolean('FrostDemand', false);
+                // Never claim an already active heater on mode change.
+                $this->ReleaseFrostOwnership();
                 $this->SetValue('FrostMode', $enabled);
             }
             $this->UpdateManualActions();
-            // Disabling does not send any command; manual operation resumes.
+            // Disabling sends no command; manual operation was always available.
             if ($enabled) $this->SetTimerInterval('Poll', 1000);
         } finally {
             IPS_SemaphoreLeave($lock);
@@ -348,12 +360,16 @@ class KoenighausSmartDual extends IPSModule
         $session = null;
         $error = null;
         try {
-            if ($this->GetValue('FrostMode')) throw new RuntimeException('Frostschutz AUTOMATIK. Zuerst ausschalten.');
             $this->ValidateConfig();
             // Fresh authenticated read before any write, even if the cached state is online.
             $before = $this->ReadDevice();
             $this->Record($before);
             $dp = $Ident === 'Power' ? 1 : 2;
+            // Manual power commands (even ON -> ON) or changed manual setpoints
+            // take priority: the frost controller must not auto-stop this heater.
+            if ($dp === 1 || $before[$dp] !== $Value) {
+                $this->ReleaseFrostOwnership();
+            }
             if ($before[$dp] !== $Value) {
                 $session = $this->OpenSession($this->ReadAttributeString('CurrentIP'));
                 try {
@@ -390,7 +406,7 @@ class KoenighausSmartDual extends IPSModule
             'temperature' => $valid ? (int)$this->GetValue('Temperature') : null,
             'control' => $this->ReadPropertyBoolean('EnableControl'),
             'frost' => (bool)$this->GetValue('FrostMode'),
-            'demand' => $this->ReadAttributeBoolean('FrostDemand'),
+            'owned' => $this->ReadAttributeBoolean('FrostOwned'),
             'last' => $valid ? date('d.m. H:i:s', $this->ReadAttributeInteger('LastSuccess')) : '–',
             'error' => $this->ReadAttributeString('LastError')
         ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -410,7 +426,7 @@ class KoenighausSmartDual extends IPSModule
     {
         $dps = $this->ReadAttributeString('DPs');
         $last = $this->ReadAttributeInteger('LastSuccess');
-        return "=== KOENIGHAUS SMART DUAL 0.2.1 / Build 3 ===\n" . date('d.m.Y H:i:s') . "\n" .
+        return "=== KOENIGHAUS SMART DUAL 0.2.2 / Build 4 ===\n" . date('d.m.Y H:i:s') . "\n" .
             'Instanz: #' . $this->InstanceID . "\n" .
             'MAC: ' . $this->MAC() . "\n" .
             'IP: ' . $this->ReadAttributeString('CurrentIP') . "\n" .
@@ -418,8 +434,9 @@ class KoenighausSmartDual extends IPSModule
             'Local Key: ' . (strlen($this->ReadPropertyString('LocalKey')) === 16 ? 'VORHANDEN' : 'FEHLT') . "\n" .
             'Schreibfreigabe: ' . ($this->ReadPropertyBoolean('EnableControl') ? 'JA' : 'NEIN') . "\n" .
             'Frostschutz: ' . ($this->GetValue('FrostMode') ? 'AUTOMATIK' : 'AUS') . "\n" .
-            'Frostschutzgrenzen: EIN <= 1 C / AUS >= 3 C; Geraetethermostat bei Heizanforderung 5 C' . "\n" .
-            'Frost-Heizanforderung: ' . ($this->ReadAttributeBoolean('FrostDemand') ? 'JA' : 'NEIN') . "\n" .
+            'Frostschutzgrenzen: EIN <= 1 C / AUS >= 3 C nur bei eigenem Heizzyklus; Sollwert bleibt unveraendert' . "\n" .
+            'Frostschutz besitzt Heizzyklus: ' . ($this->ReadAttributeBoolean('FrostOwned') ? 'JA' : 'NEIN') . "\n" .
+            'Manuelle Bedienung bei Frostautomatik: FREI (bei Schreibfreigabe)' . "\n" .
             'Online: ' . ($this->GetValue('Online') ? 'JA' : 'NEIN') . "\n" .
             'Letzter Erfolg: ' . ($last ? date('d.m.Y H:i:s', $last) : 'KEINER') . "\n" .
             'Fehler: ' . $this->ReadAttributeString('LastError') . "\n" .

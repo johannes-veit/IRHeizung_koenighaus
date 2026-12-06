@@ -1,58 +1,365 @@
-<div id="ksd" style="font-family:inherit;color:inherit;box-sizing:border-box;width:100%;">
+<!DOCTYPE html>
+<html lang="de">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-#ksd{--ksd-accent:#00bfa9;--ksd-track:#414546;--ksd-line:rgba(127,127,127,.38);font-size:clamp(12px,3.2vw,15px);line-height:1.3}
-#ksd *{box-sizing:border-box}
-#ksd .ksd-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1.65fr) minmax(43px,.64fr) minmax(43px,.64fr);align-items:center;column-gap:5px}
-#ksd .ksd-head{font-size:.77em;opacity:.76;padding:0 0 4px;line-height:1.15}
-#ksd .ksd-row{min-height:44px;border-bottom:1px solid var(--ksd-line);padding:5px 0}
-#ksd .ksd-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#ksd .ksd-num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-#ksd .ksd-control{display:flex;align-items:center;gap:4px;min-width:0}
-#ksd button{font:inherit;color:inherit;background:transparent;border:0;padding:0;cursor:pointer}
-#ksd button:disabled{opacity:.42;cursor:default}
-#ksd button:focus-visible,#ksd input:focus-visible{outline:2px solid var(--ksd-accent);outline-offset:2px}
-#ksd .ksd-step{color:var(--ksd-accent);font-size:1.5em;line-height:1;min-width:21px;min-height:32px;flex:0 0 21px}
-#ksd .ksd-range{--fill:0%;appearance:none;-webkit-appearance:none;min-width:0;width:100%;height:8px;margin:0;border-radius:10px;background:linear-gradient(to right,var(--ksd-accent) 0%,var(--ksd-accent) var(--fill),var(--ksd-track) var(--fill),var(--ksd-track) 100%);cursor:pointer}
-#ksd .ksd-range::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:17px;height:17px;border-radius:50%;background:var(--ksd-accent);border:0}
-#ksd .ksd-range::-moz-range-thumb{width:17px;height:17px;border-radius:50%;background:var(--ksd-accent);border:0}
-#ksd .ksd-range:disabled{opacity:.43;cursor:default}
-#ksd .ksd-setting{display:flex;align-items:center;justify-content:space-between;gap:8px}
-#ksd .ksd-toggle{display:flex;align-items:center;justify-content:flex-end;gap:9px;min-height:32px;white-space:nowrap}
-#ksd .ksd-switch{position:relative;width:35px;height:19px;border-radius:12px;background:var(--ksd-track);display:inline-block;flex:none}
-#ksd .ksd-switch:after{content:"";position:absolute;top:3px;left:3px;width:13px;height:13px;background:#fff;border-radius:50%;transition:transform .15s}
-#ksd .ksd-toggle[aria-checked="true"] .ksd-switch{background:var(--ksd-accent)}
-#ksd .ksd-toggle[aria-checked="true"] .ksd-switch:after{transform:translateX(16px)}
-#ksd .ksd-footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 8px;padding-top:8px;font-size:.76em;opacity:.78}
+:root {
+    /*
+     * Farben stammen aus der geöffneten Symcon-Visualisierung. Der Browser-
+     * bzw. Betriebssystem-Dark-Mode wird bewusst nicht separat ausgewertet.
+     */
+    --accent: var(--accent-color, #00c7a5);
+    --surface: var(--card-color, #ffffff);
+    --text: var(--content-color, #1f2328);
+    --accent-soft: color-mix(in srgb, var(--accent) 15%, transparent);
+    --accent-border: color-mix(in srgb, var(--accent) 36%, transparent);
+    --muted: color-mix(in srgb, var(--text) 62%, transparent);
+    --line: color-mix(in srgb, var(--text) 20%, transparent);
+    --control-bg: color-mix(in srgb, var(--text) 10%, transparent);
+    --row-hover: color-mix(in srgb, var(--text) 5.5%, transparent);
+
+    /*
+     * Dieser Bereich gehört optisch dem von Symcon selbst gezeichneten
+     * Instanznamen und dem Maximieren-Symbol. Er darf niemals Teil des
+     * scrollenden Modul-Inhalts sein.
+     */
+    --symcon-title-zone: 62px;
+}
+* { box-sizing: border-box; }
+html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: transparent;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+}
+#app {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: var(--symcon-title-zone) minmax(0, 1fr);
+    overflow: hidden;
+    padding: 0;
+    background: transparent;
+}
+
+/*
+ * OPAKER TITELSCHUTZ
+ * ------------------
+ * Symcon zeichnet Instanzname/Maximieren über dem HTML-Inhalt. Dieser feste,
+ * nicht scrollende Bereich liegt direkt darunter und besitzt denselben
+ * Kartenhintergrund. Dadurch kann niemals eine Raumzeile hinter dem Titel
+ * sichtbar werden, selbst wenn sehr weit nach unten gescrollt wird.
+ */
+.symcon-title-shield {
+    grid-row: 1;
+    min-height: var(--symcon-title-zone);
+    background: var(--surface);
+    position: relative;
+    z-index: 50;
+    pointer-events: none;
+}
+
+/*
+ * Ausschließlich dieser Bereich scrollt. Das iframe/body selbst bleibt fest.
+ * Dieses Muster verhindert die wiederkehrende Überschneidung mit dem
+ * Symcon-Kachelkopf grundsätzlich statt nur mit zusätzlichem Padding.
+ */
+.content-scroll {
+    grid-row: 2;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-gutter: stable;
+    padding: 0 14px 10px;
+    background: var(--surface);
+}
+.mode-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    min-height: 36px;
+
+    /*
+     * Bleibt innerhalb des einzigen scrollbaren Bereichs fest stehen.
+     * Der separate Symcon-Titelbereich liegt darüber und scrollt ohnehin nicht.
+     */
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    margin: 0 -14px 7px;
+    padding: 4px 14px 5px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+}
+.mode-label {
+    font-size: 15px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+.segmented {
+    display: inline-flex;
+    align-items: stretch;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    border-radius: 7px;
+    overflow: hidden;
+    min-height: 32px;
+}
+.segmented button {
+    appearance: none;
+    border: 0;
+    margin: 0;
+    padding: 5px 17px;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: 14px;
+    line-height: 1.1;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.segmented button.active {
+    color: #fff;
+    background: var(--accent);
+}
+.segmented button.pending {
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.55);
+}
+.segmented button:disabled {
+    cursor: default;
+    opacity: 0.58;
+}
+.table {
+    width: 100%;
+}
+.grid {
+    display: grid;
+    align-items: center;
+    column-gap: 10px;
+}
+.grid.heat {
+    grid-template-columns: minmax(110px, 1.15fr) minmax(190px, 3.2fr) 64px 64px;
+}
+.grid.cool {
+    grid-template-columns: minmax(110px, 1.15fr) minmax(225px, 3.2fr) 64px;
+}
+.header {
+    min-height: 24px;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .02em;
+    text-transform: uppercase;
+}
+.header > div:nth-last-child(-n+2) { text-align: right; }
+.grid.cool.header > div:last-child { text-align: right; }
+.room-row {
+    min-height: 43px;
+    border-bottom: 1px solid var(--line);
+}
+.room-row:last-child { border-bottom: 0; }
+.room-row:hover { background: var(--row-hover); }
+/* A switching room remains readable but cannot accept a second command. */
+.room-row.switching .slider-wrap,
+.room-row.switching .cool-switch { opacity: .42; }
+.room-row.switching:not(.error) .room-name { opacity: .65; }
+.room-row.switching .value { opacity: .72; }
+.room-row.switching .step,
+.room-row.switching .cool-switch button { cursor: default; }
+.room-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 500;
+}
+.room-row.busy .room-name::after {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-left: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    vertical-align: middle;
+    opacity: .75;
+}
+.room-row.error .room-name {
+    color: #c84a4a;
+}
+.room-row.error .room-name::before {
+    content: '!';
+    display: inline-block;
+    margin-right: 5px;
+    font-weight: 800;
+    color: #c84a4a;
+}
+.value {
+    text-align: right;
+    white-space: nowrap;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+}
+.value.target { font-weight: 600; }
+.slider-wrap {
+    display: grid;
+    grid-template-columns: 28px minmax(70px, 1fr) 28px;
+    gap: 7px;
+    align-items: center;
+    min-width: 0;
+}
+.step {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    font-size: 23px;
+    line-height: 28px;
+    text-align: center;
+    cursor: pointer;
+    border-radius: 50%;
+}
+.step:hover:not(:disabled) { background: var(--accent-soft); }
+.step:disabled { opacity: .28; cursor: default; }
+input[type="range"] {
+    width: 100%;
+    min-width: 70px;
+    height: 24px;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+input[type="range"]:disabled { cursor: default; opacity: .56; }
+.cool-switch { justify-self: stretch; }
+.cool-switch.segmented { display: flex; width: 100%; }
+.cool-switch button { flex: 1 1 50%; padding-left: 10px; padding-right: 10px; }
+.note {
+    margin-top: 8px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.35;
+}
+.empty {
+    padding: 14px 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+.error {
+    margin-top: 8px;
+    color: #c84a4a;
+    font-size: 11px;
+    line-height: 1.35;
+}
+.fallback-note {
+    margin-top: 7px;
+    font-size: 10px;
+    line-height: 1.35;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+.warning {
+    margin-top: 8px;
+    color: #b87400;
+    font-size: 11px;
+    line-height: 1.35;
+}
+.busy-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    vertical-align: middle;
+    opacity: 0;
+}
+.busy-dot.on {
+    opacity: 1;
+}
+@media (max-width: 620px) {
+    :root { --symcon-title-zone: 58px; }
+    .content-scroll { padding: 0 8px 8px; }
+    .mode-line {
+        margin-left: -8px;
+        margin-right: -8px;
+        margin-bottom: 5px;
+        padding-left: 8px;
+        padding-right: 8px;
+    }
+    .mode-label { font-size: 14px; }
+    .segmented button { font-size: 13px; padding: 5px 12px; }
+    .grid { column-gap: 6px; }
+    .grid.heat { grid-template-columns: minmax(76px, 1fr) minmax(122px, 2fr) 50px 50px; }
+    .grid.cool { grid-template-columns: minmax(76px, 1fr) minmax(150px, 2fr) 50px; }
+    .header { font-size: 9.5px; }
+    .room-row { min-height: 40px; }
+    .room-name, .value { font-size: 12.5px; }
+    .slider-wrap { grid-template-columns: 24px minmax(58px, 1fr) 24px; gap: 4px; }
+    .step { width: 24px; height: 26px; line-height: 24px; font-size: 20px; }
+    .cool-switch button { font-size: 11.5px; padding-left: 5px; padding-right: 5px; }
+    .note { font-size: 10px; }
+}
+
+/* KSD additions; the heating row uses the original LCN CSS and native range. */
+#ksd .ksd-setting{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:43px;border-bottom:1px solid var(--line);font-size:14px}
+#ksd .ksd-actions{display:flex;align-items:center;gap:12px}
+#ksd .ksd-toggle{font:inherit;color:var(--text);background:transparent;border:0;padding:0;display:flex;align-items:center;justify-content:flex-end;gap:9px;min-height:32px;white-space:nowrap;cursor:pointer}
+#ksd .ksd-toggle:disabled,#ksd .ksd-takeover:disabled{opacity:.42;cursor:default}
+#ksd .ksd-switch{position:relative;width:35px;height:19px;border-radius:12px;background:var(--control-bg);border:1px solid var(--line);display:inline-block;flex:none}
+#ksd .ksd-switch:after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;background:var(--muted);border-radius:50%;transition:transform .15s}
+#ksd .ksd-toggle[aria-checked="true"] .ksd-switch{background:var(--accent);border-color:var(--accent)}
+#ksd .ksd-toggle[aria-checked="true"] .ksd-switch:after{transform:translateX(16px);background:#fff}
+#ksd .ksd-takeover{font:inherit;font-size:11px;color:var(--accent);border:0;background:transparent;padding:5px 0;cursor:pointer}
+#ksd .ksd-footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 8px}
 #ksd .ksd-muted{opacity:.5}
 #ksd .ksd-offline{color:#d97706}
-#ksd .ksd-error{font-size:.8em;color:#d97706;overflow-wrap:anywhere;padding-top:4px}
-@media(min-width:650px){#ksd{font-size:15px}#ksd .ksd-grid{grid-template-columns:minmax(0,1.05fr) minmax(0,1.65fr) minmax(65px,.64fr) minmax(65px,.64fr);column-gap:8px}}
-</style>
-<div class="ksd-grid ksd-head" aria-hidden="true"><span></span><span></span><span class="ksd-num">Soll</span><span class="ksd-num">Ist</span></div>
-<div class="ksd-grid ksd-row">
- <span class="ksd-label">WC Garage</span>
- <div class="ksd-control">
-  <button class="ksd-step" id="ksd-minus" aria-label="Solltemperatur senken" onclick="ksdAdjust(-1)">−</button>
-  <input class="ksd-range" id="ksd-range" type="range" min="5" max="30" step="1" value="5" aria-label="Solltemperatur" oninput="ksdPreview(this.value)" onchange="ksdCommit(this.value)" onpointercancel="ksdCancel()" />
-  <button class="ksd-step" id="ksd-plus" aria-label="Solltemperatur erhöhen" onclick="ksdAdjust(1)">+</button>
+@media(max-width:620px){#ksd .ksd-setting{font-size:12.5px;min-height:40px}#ksd .ksd-actions{gap:7px}}
+</style></head>
+<body><div id="app">
+<div class="symcon-title-shield" aria-hidden="true"></div>
+<div class="content-scroll" id="ksd">
+<div class="table">
+<div class="grid heat header" aria-hidden="true"><div></div><div></div><div>Soll</div><div>Ist</div></div>
+<div class="grid room-row heat">
+ <span class="room-name">WC Garage</span>
+ <div class="slider-wrap">
+  <button class="step" id="ksd-minus" aria-label="Solltemperatur senken" onclick="ksdAdjust(-1)">−</button>
+  <input id="ksd-range" type="range" min="5" max="30" step="1" value="5" aria-label="Solltemperatur" oninput="ksdPreview(this.value)" onchange="ksdCommit(this.value)" onpointercancel="ksdCancel()" />
+  <button class="step" id="ksd-plus" aria-label="Solltemperatur erhöhen" onclick="ksdAdjust(1)">+</button>
  </div>
- <span class="ksd-num" id="ksd-set">–</span><span class="ksd-num" id="ksd-temp">–</span>
+ <span class="value target" id="ksd-set">–</span><span class="value" id="ksd-temp">–</span>
 </div>
-<div class="ksd-setting ksd-row">
- <span>Heizung</span><button class="ksd-toggle" id="ksd-power" role="switch" aria-label="Heizung" aria-checked="false" onclick="ksdPower()"><span id="ksd-power-label">–</span><span class="ksd-switch" aria-hidden="true"></span></button>
+<div class="ksd-setting">
+ <span>Heizung</span><div class="ksd-actions"><button class="ksd-takeover" id="ksd-takeover" style="display:none" onclick="ksdTakeover()">Manuell übernehmen</button><button class="ksd-toggle" id="ksd-power" role="switch" aria-label="Heizung" aria-checked="false" onclick="ksdPower()"><span id="ksd-power-label">–</span><span class="ksd-switch" aria-hidden="true"></span></button></div>
 </div>
-<div class="ksd-setting ksd-row">
+<div class="ksd-setting">
  <span>Frostschutz</span><button class="ksd-toggle" id="ksd-frost" role="switch" aria-label="Frostschutz" aria-checked="false" onclick="ksdFrost()"><span id="ksd-frost-label">AUS</span><span class="ksd-switch" aria-hidden="true"></span></button>
 </div>
-<div class="ksd-footer"><span id="ksd-mode">–</span><span id="ksd-online">–</span></div>
-<div id="ksd-error" class="ksd-error" style="display:none"></div>
 </div>
+<div class="ksd-footer note"><span id="ksd-mode">–</span><span id="ksd-online">–</span></div>
+<div id="ksd-error" class="warning" style="display:none"></div>
+</div></div>
 <script>
 var ksdState=__INITIAL_STATE__;
 var ksdPending=false,ksdTimeout=null,ksdDraft=null;
 function ksdEl(id){return document.getElementById('ksd-'+id);}
-function ksdReady(){return ksdState.online&&ksdState.control&&!ksdState.frost&&!ksdPending;}
-function ksdRange(t){var r=ksdEl('range');if(!r)return;var v=Number.isInteger(t)?Math.max(5,Math.min(30,t)):5;r.value=v;r.style.setProperty('--fill',((v-5)/25*100)+'%');}
+function ksdReady(){return ksdState.online&&ksdState.control&&!ksdPending;}
+function ksdRange(t){var r=ksdEl('range');if(!r)return;var v=Number.isInteger(t)?Math.max(5,Math.min(30,t)):5;r.value=v;}
 function ksdRender(){
  if(!ksdEl('online'))return;
  var s=ksdState,ready=ksdReady(),validSet=Number.isInteger(s.setpoint);
@@ -68,10 +375,12 @@ function ksdRender(){
  ksdEl('power').setAttribute('aria-checked',String(s.power===true));
  ksdEl('power-label').textContent=s.power===null?'–':(s.power?'EIN':'AUS');
  ksdEl('power').disabled=!ready||s.power===null;
+ ksdEl('takeover').style.display=s.frost&&s.owned&&s.power===true?'inline-block':'none';
+ ksdEl('takeover').disabled=!ready;
  ksdEl('frost').setAttribute('aria-checked',String(!!s.frost));
  ksdEl('frost-label').textContent=s.frost?'AUTOMATIK':'AUS';
  ksdEl('frost').disabled=ksdPending||(!s.control&&!s.frost);
- ksdEl('mode').textContent=ksdPending?'Wird übernommen …':(s.frost?(!s.online?'Frostschutz: keine Verbindung':(s.demand?'Frostschutz: Heizanforderung':'Frostschutz: wartet')):(!s.control?'Nur lesen':(!s.online?'Letzte bekannte Werte':(s.power?'Heizung freigegeben':'Standby'))));
+ ksdEl('mode').textContent=ksdPending?'Wird übernommen …':(s.frost?(!s.online?'Frostschutz: keine Verbindung':(s.owned?'Frostschutz: Heizzyklus':(s.power?'Frostschutz: bereit · manuell EIN':'Frostschutz: wartet'))):(!s.control?'Nur lesen':(!s.online?'Letzte bekannte Werte':(s.power?'Heizung freigegeben':'Standby'))));
  ksdEl('online').textContent=s.online?'Online':'Offline';
  ksdEl('online').classList.toggle('ksd-offline',!s.online);
  ksdEl('online').title='Letzte erfolgreiche Abfrage: '+s.last;
@@ -91,6 +400,8 @@ function ksdCommit(value){var t=Number(value);ksdDraft=null;if(ksdReady()&&Numbe
 function ksdCancel(){ksdDraft=null;ksdRender();}
 function ksdAdjust(delta){if(Number.isInteger(ksdState.setpoint))ksdCommit(ksdState.setpoint+delta);}
 function ksdFrost(){ksdSend('FrostMode',!ksdState.frost);}
+function ksdTakeover(){ksdSend('Power',true);}
 function ksdPower(){if(typeof ksdState.power==='boolean')ksdSend('Power',!ksdState.power);}
 ksdRender();
 </script>
+</body></html>
