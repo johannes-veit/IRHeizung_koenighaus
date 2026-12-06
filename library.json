@@ -1,0 +1,12 @@
+{
+  "id": "{A54FC582-BCC9-47FF-AD6B-A69DB15C684A}",
+  "author": "KoenighausSmartDual integration",
+  "name": "Koenighaus Smart Dual",
+  "url": "",
+  "compatibility": {
+    "version": "9.0"
+  },
+  "version": "0.1.0",
+  "build": 1,
+  "date": 1796515200
+}

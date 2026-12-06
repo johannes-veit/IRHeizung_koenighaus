@@ -1,0 +1,62 @@
+{
+  "elements": [
+    {
+      "type": "Label",
+      "caption": "Lokale Tuya 3.5-Anbindung. Keine Cloud im Betrieb."
+    },
+    {
+      "type": "ValidationTextBox",
+      "name": "MAC",
+      "caption": "MAC-Adresse"
+    },
+    {
+      "type": "ValidationTextBox",
+      "name": "InitialIP",
+      "caption": "Letzte bekannte IPv4-Adresse (/24)"
+    },
+    {
+      "type": "ValidationTextBox",
+      "name": "DeviceID",
+      "caption": "Tuya-Geraete-ID"
+    },
+    {
+      "type": "PasswordTextBox",
+      "name": "LocalKey",
+      "caption": "Local Key (16 Bytes)"
+    },
+    {
+      "type": "NumberSpinner",
+      "name": "Interval",
+      "caption": "Abfrageintervall",
+      "minimum": 15,
+      "maximum": 600,
+      "suffix": "s"
+    },
+    {
+      "type": "CheckBox",
+      "name": "DiscoverDHCP",
+      "caption": "DHCP-Wiedererkennung im lokalen /24"
+    },
+    {
+      "type": "CheckBox",
+      "name": "EnableControl",
+      "caption": "Schreibzugriffe ausdruecklich freigeben (erst nach Eignungspruefung)"
+    },
+    {
+      "type": "Label",
+      "caption": "Solltemperatur vorlaeufig 5–30 °C. Keine automatische Einschaltung."
+    }
+  ],
+  "actions": [
+    {
+      "type": "Button",
+      "caption": "Status jetzt lesen",
+      "onClick": "KSD_Poll($id); echo KSD_Diagnose($id);"
+    },
+    {
+      "type": "Button",
+      "caption": "Senden an ChatGPT (Diagnose kopieren)",
+      "onClick": "echo KSD_Diagnose($id);"
+    }
+  ]
+}

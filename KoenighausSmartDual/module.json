@@ -1,0 +1,14 @@
+{
+  "id": "{D1653938-9429-443D-951E-1A79E3D3682D}",
+  "name": "KoenighausSmartDual",
+  "type": 3,
+  "vendor": "Koenighaus",
+  "aliases": [
+    "Könighaus Smart Dual"
+  ],
+  "parentRequirements": [],
+  "childRequirements": [],
+  "implemented": [],
+  "prefix": "KSD",
+  "url": ""
+}
