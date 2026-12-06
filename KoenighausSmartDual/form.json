@@ -2,7 +2,7 @@
   "elements": [
     {
       "type": "Label",
-      "caption": "Lokale Tuya 3.5-Anbindung. Keine Cloud im Betrieb."
+      "caption": "Lokale Tuya 3.5-Anbindung. Keine Cloud im Betrieb. Frostschutz standardmaessig AUS."
     },
     {
       "type": "ValidationTextBox",
@@ -44,13 +44,13 @@
     },
     {
       "type": "Label",
-      "caption": "Solltemperatur vorlaeufig 5–30 °C. Keine automatische Einschaltung."
+      "caption": "Frostschutz AUTOMATIK: EIN <= 1 °C, AUS >= 3 °C. Bei Heizanforderung Geraetesollwert 5 °C als begrenzter Rueckfall. AUS deaktiviert nur die Regelung."
     }
   ],
   "actions": [
     {
       "type": "Button",
-      "caption": "Status jetzt lesen",
+      "caption": "Status lesen / aktive Automatik ausfuehren",
       "onClick": "KSD_Poll($id); echo KSD_Diagnose($id);"
     },
     {

@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/Tuya35.php';
+require_once __DIR__ . '/FrostPolicy.php';
 
 class KoenighausSmartDual extends IPSModule
 {
@@ -22,12 +23,14 @@ class KoenighausSmartDual extends IPSModule
         $this->RegisterAttributeInteger('ScanCursor', 1);
         $this->RegisterAttributeInteger('NextScan', 0);
         $this->RegisterAttributeString('Identity', '');
+        $this->RegisterAttributeBoolean('FrostDemand', false);
         $this->RegisterTimer('Poll', 0, 'KSD_Poll($_IPS["TARGET"]);');
         $this->ConfigureProfiles();
         $this->RegisterVariableBoolean('Power', 'Heizung', '~Switch', 10);
         $this->RegisterVariableInteger('Setpoint', 'Solltemperatur', 'KSD.Setpoint', 20);
         $this->RegisterVariableInteger('Temperature', 'Isttemperatur', 'KSD.Temperature', 30);
         $this->RegisterVariableBoolean('Online', 'Online', '', 40);
+        $this->RegisterVariableBoolean('FrostMode', 'Frostschutz', 'KSD.FrostMode', 50);
         $this->SetVisualizationType(1);
     }
 
@@ -41,6 +44,8 @@ class KoenighausSmartDual extends IPSModule
         $this->RegisterVariableInteger('Temperature', 'Isttemperatur', 'KSD.Temperature', 30);
         $this->DisableAction('Power');
         $this->DisableAction('Setpoint');
+        $this->RegisterVariableBoolean('FrostMode', 'Frostschutz', 'KSD.FrostMode', 50);
+        $this->EnableAction('FrostMode');
         try {
             $this->ValidateConfig();
             $identity = $this->MAC() . '|' . $this->ReadPropertyString('DeviceID');
@@ -50,14 +55,17 @@ class KoenighausSmartDual extends IPSModule
                 $this->WriteAttributeString('DPs', '{}');
                 $this->WriteAttributeInteger('LastSuccess', 0);
                 $this->WriteAttributeInteger('Failures', 0);
+                $this->SetValue('FrostMode', false);
+                $this->WriteAttributeBoolean('FrostDemand', false);
             }
             $this->WriteAttributeInteger('ScanCursor', 1);
             $this->WriteAttributeInteger('NextScan', 0);
             $this->WriteAttributeString('LastError', 'Warte auf erste Statusabfrage');
-            if ($this->ReadPropertyBoolean('EnableControl')) {
-                $this->EnableAction('Power');
-                $this->EnableAction('Setpoint');
+            if (!$this->ReadPropertyBoolean('EnableControl')) {
+                $this->SetValue('FrostMode', false);
+                $this->WriteAttributeBoolean('FrostDemand', false);
             }
+            $this->UpdateManualActions();
             $this->SetStatus(102);
             $this->SetTimerInterval('Poll', 1000);
         } catch (Throwable $e) {
@@ -69,12 +77,28 @@ class KoenighausSmartDual extends IPSModule
 
     private function ConfigureProfiles(): void
     {
+        if (!IPS_VariableProfileExists('KSD.FrostMode')) {
+            IPS_CreateVariableProfile('KSD.FrostMode', 0);
+        }
+        IPS_SetVariableProfileAssociation('KSD.FrostMode', 0, 'AUS', '', -1);
+        IPS_SetVariableProfileAssociation('KSD.FrostMode', 1, 'AUTOMATIK', '', -1);
         foreach (['KSD.Setpoint' => [5, 30, 1], 'KSD.Temperature' => [-30, 80, 1]] as $name => $range) {
             if (!IPS_VariableProfileExists($name)) {
                 IPS_CreateVariableProfile($name, 1);
             }
             IPS_SetVariableProfileValues($name, $range[0], $range[1], $range[2]);
             IPS_SetVariableProfileText($name, '', ' °C');
+        }
+    }
+
+    private function UpdateManualActions(): void
+    {
+        if ($this->ReadPropertyBoolean('EnableControl') && !$this->GetValue('FrostMode')) {
+            $this->EnableAction('Power');
+            $this->EnableAction('Setpoint');
+        } else {
+            $this->DisableAction('Power');
+            $this->DisableAction('Setpoint');
         }
     }
 
@@ -223,7 +247,11 @@ class KoenighausSmartDual extends IPSModule
         try {
             $this->ValidateConfig();
             try {
-                $this->Record($this->ReadDevice());
+                $dps = $this->ReadDevice();
+                $this->Record($dps);
+                if ($this->ReadPropertyBoolean('EnableControl') && $this->GetValue('FrostMode')) {
+                    $this->ApplyFrost($dps);
+                }
             } catch (Throwable $e) {
                 $this->RecordError($e);
                 $this->ScanBatch();
@@ -240,8 +268,76 @@ class KoenighausSmartDual extends IPSModule
         $this->PublishTile();
     }
 
+    // Caller holds the same semaphore as Poll and manual RequestAction.
+    // Always use a fresh, authenticated reading; do not write from cached values.
+    private function FrostWrite(array $before, int $dp, mixed $target): array
+    {
+        if ($before[$dp] === $target) return $before;
+        if (!$this->ReadPropertyBoolean('EnableControl') || !$this->GetValue('FrostMode')) {
+            throw new RuntimeException('Frostschutz nicht freigegeben.');
+        }
+        $session = $this->OpenSession($this->ReadAttributeString('CurrentIP'));
+        try {
+            $session->WriteDP($dp, $target);
+        } finally {
+            $session->Close();
+        }
+        IPS_Sleep(300);
+        $after = $this->ReadDevice();
+        $this->Record($after);
+        if ($after[$dp] !== $target) {
+            throw new RuntimeException('Frostschutz: Schreibbefehl nicht bestaetigt.');
+        }
+        return $after;
+    }
+
+    private function ApplyFrost(array $dps): void
+    {
+        $demand = KSD_FrostPolicy::Demand($dps[3], $this->ReadAttributeBoolean('FrostDemand'));
+        $this->WriteAttributeBoolean('FrostDemand', $demand);
+        if (!$demand) {
+            $this->FrostWrite($dps, 1, false);
+            return;
+        }
+
+        // Use the built-in thermostat at 5 C as a limited fallback if Symcon loses
+        // contact during a heating cycle. Do not turn on until this is confirmed.
+        $dps = $this->FrostWrite($dps, 2, KSD_FrostPolicy::FALLBACK_SETPOINT);
+        $demand = KSD_FrostPolicy::Demand($dps[3], $demand);
+        $this->WriteAttributeBoolean('FrostDemand', $demand);
+        $this->FrostWrite($dps, 1, $demand);
+    }
+
+    private function SetFrostMode(bool $enabled): void
+    {
+        $lock = 'KSD_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock, 100)) throw new RuntimeException('Statusabfrage laeuft. Bitte erneut versuchen.');
+        try {
+            if ($enabled) {
+                $this->ValidateConfig();
+                if (!$this->ReadPropertyBoolean('EnableControl')) throw new RuntimeException('Schreibzugriffe nicht freigegeben.');
+            }
+            if ((bool)$this->GetValue('FrostMode') !== $enabled) {
+                // Starting in the hysteresis band means no heat demand.
+                $this->WriteAttributeBoolean('FrostDemand', false);
+                $this->SetValue('FrostMode', $enabled);
+            }
+            $this->UpdateManualActions();
+            // Disabling does not send any command; manual operation resumes.
+            if ($enabled) $this->SetTimerInterval('Poll', 1000);
+        } finally {
+            IPS_SemaphoreLeave($lock);
+            $this->PublishTile();
+        }
+    }
+
     public function RequestAction($Ident, $Value)
     {
+        if ($Ident === 'FrostMode') {
+            if (!is_bool($Value)) throw new InvalidArgumentException('Boolean erwartet.');
+            $this->SetFrostMode($Value);
+            return;
+        }
         if ($Ident === 'Refresh') { $this->Poll(); return; }
         if (!in_array($Ident, ['Power', 'Setpoint'], true)) throw new InvalidArgumentException('Unbekannte Aktion.');
         if (!$this->ReadPropertyBoolean('EnableControl')) throw new RuntimeException('Schreibzugriffe nicht freigegeben.');
@@ -252,6 +348,7 @@ class KoenighausSmartDual extends IPSModule
         $session = null;
         $error = null;
         try {
+            if ($this->GetValue('FrostMode')) throw new RuntimeException('Frostschutz AUTOMATIK. Zuerst ausschalten.');
             $this->ValidateConfig();
             // Fresh authenticated read before any write, even if the cached state is online.
             $before = $this->ReadDevice();
@@ -292,6 +389,8 @@ class KoenighausSmartDual extends IPSModule
             'setpoint' => $valid ? (int)$this->GetValue('Setpoint') : null,
             'temperature' => $valid ? (int)$this->GetValue('Temperature') : null,
             'control' => $this->ReadPropertyBoolean('EnableControl'),
+            'frost' => (bool)$this->GetValue('FrostMode'),
+            'demand' => $this->ReadAttributeBoolean('FrostDemand'),
             'last' => $valid ? date('d.m. H:i:s', $this->ReadAttributeInteger('LastSuccess')) : '–',
             'error' => $this->ReadAttributeString('LastError')
         ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -311,13 +410,16 @@ class KoenighausSmartDual extends IPSModule
     {
         $dps = $this->ReadAttributeString('DPs');
         $last = $this->ReadAttributeInteger('LastSuccess');
-        return "=== KOENIGHAUS SMART DUAL 0.1.0 / Build 1 ===\n" . date('d.m.Y H:i:s') . "\n" .
+        return "=== KOENIGHAUS SMART DUAL 0.2.0 / Build 2 ===\n" . date('d.m.Y H:i:s') . "\n" .
             'Instanz: #' . $this->InstanceID . "\n" .
             'MAC: ' . $this->MAC() . "\n" .
             'IP: ' . $this->ReadAttributeString('CurrentIP') . "\n" .
             'Tuya: 3.5 / lokale PHP-Kommunikation' . "\n" .
             'Local Key: ' . (strlen($this->ReadPropertyString('LocalKey')) === 16 ? 'VORHANDEN' : 'FEHLT') . "\n" .
             'Schreibfreigabe: ' . ($this->ReadPropertyBoolean('EnableControl') ? 'JA' : 'NEIN') . "\n" .
+            'Frostschutz: ' . ($this->GetValue('FrostMode') ? 'AUTOMATIK' : 'AUS') . "\n" .
+            'Frostschutzgrenzen: EIN <= 1 C / AUS >= 3 C; Geraetethermostat bei Heizanforderung 5 C' . "\n" .
+            'Frost-Heizanforderung: ' . ($this->ReadAttributeBoolean('FrostDemand') ? 'JA' : 'NEIN') . "\n" .
             'Online: ' . ($this->GetValue('Online') ? 'JA' : 'NEIN') . "\n" .
             'Letzter Erfolg: ' . ($last ? date('d.m.Y H:i:s', $last) : 'KEINER') . "\n" .
             'Fehler: ' . $this->ReadAttributeString('LastError') . "\n" .
@@ -325,6 +427,6 @@ class KoenighausSmartDual extends IPSModule
             'DHCP-Suche: ' . ($this->ReadPropertyBoolean('DiscoverDHCP') ? 'JA' : 'NEIN') . "\n" .
             'Scanposition: ' . $this->ReadAttributeInteger('ScanCursor') . "\n" .
             'DPs (letzter bestaetigter Zustand): ' . $dps . "\n" .
-            "DP 11 ist KEIN Nachweis fuer aktuelle Leistungsaufnahme.\nKeine Steuerbefehle durch Diagnose.\n";
+            "DP 11 ist KEIN Nachweis fuer aktuelle Leistungsaufnahme.\nDiagnose selbst sendet keine Steuerbefehle. Poll kann bei aktiver Frostautomatik schalten.\n";
     }
 }

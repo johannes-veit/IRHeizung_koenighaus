@@ -5,6 +5,7 @@
 <div class="row"><strong>IR-Heizung</strong><span id="ksd-online" class="small">–</span></div>
 <div class="row" style="text-align:center;gap:12px"><div class="value"><div class="small">Isttemperatur</div><div class="reading" id="ksd-temp">–</div></div><div class="value"><div class="small">Solltemperatur</div><div class="reading" id="ksd-set">–</div></div></div>
 <div class="row"><button id="ksd-minus" style="flex:1" onclick="ksdAdjust(-1)">−</button><button id="ksd-power" style="flex:2" onclick="ksdPower()">–</button><button id="ksd-plus" style="flex:1" onclick="ksdAdjust(1)">+</button></div>
+<div class="row"><strong class="small">Frostschutz</strong><button id="ksd-frost" style="flex:1" onclick="ksdFrost()">AUS</button></div>
 <div class="row small"><span id="ksd-mode">–</span><span id="ksd-last">–</span></div>
 <div id="ksd-error" class="small" style="overflow-wrap:anywhere;display:none"></div>
 </div>
@@ -14,7 +15,7 @@ var ksdPending=false, ksdTimeout=null;
 function ksdRender(){
  var el=function(id){return document.getElementById('ksd-'+id)};
  if(!el('online'))return;
- var s=ksdState, ready=s.online && s.control && !ksdPending;
+ var s=ksdState, ready=s.online && s.control && !s.frost && !ksdPending;
  el('online').textContent=s.online?'Online':'Offline';
  el('online').style.color=s.online?'#21834c':'#d97706';
  el('temp').textContent=s.temperature===null?'–':s.temperature+' °C';
@@ -25,7 +26,10 @@ function ksdRender(){
  el('power').disabled=!ready||s.power===null;
  el('minus').disabled=!ready||s.setpoint===null||s.setpoint<=5;
  el('plus').disabled=!ready||s.setpoint===null||s.setpoint>=30;
- el('mode').textContent=!s.control?'Nur lesen':(!s.online?'Letzte bekannte Werte':(s.power?'Heizung freigegeben':'Standby'));
+ el('frost').textContent=s.frost?'AUTOMATIK':'AUS';
+ el('frost').className=s.frost?'on':'off';
+ el('frost').disabled=ksdPending||(!s.control&&!s.frost);
+ el('mode').textContent=s.frost?(!s.online?'Frostschutz: keine Verbindung':(s.demand?'Frostschutz: Heizanforderung':'Frostschutz: wartet')):(!s.control?'Nur lesen':(!s.online?'Letzte bekannte Werte':(s.power?'Heizung freigegeben':'Standby')));
  el('last').textContent=s.last;
  el('error').textContent=s.error||'';el('error').style.display=s.error?'block':'none';
 }
@@ -33,12 +37,13 @@ function handleMessage(message){
  try{var s=typeof message==='string'?JSON.parse(message):message;if(!s||typeof s.online!=='boolean')return;ksdState=s;ksdPending=false;clearTimeout(ksdTimeout);ksdRender();}catch(e){}
 }
 function ksdSend(ident,value){
- if(ksdPending||!ksdState.online||!ksdState.control)return;
+ if(ksdPending||(ident==='FrostMode'?(!ksdState.control&&!ksdState.frost):(!ksdState.online||!ksdState.control||ksdState.frost)))return;
  ksdPending=true;ksdRender();
  ksdTimeout=setTimeout(function(){ksdPending=false;ksdRender();},15000);
  try{requestAction(ident,value);}catch(e){ksdPending=false;clearTimeout(ksdTimeout);ksdRender();}
 }
 function ksdAdjust(delta){if(Number.isInteger(ksdState.setpoint)){var t=ksdState.setpoint+delta;if(t>=5&&t<=30)ksdSend('Setpoint',t);}}
+function ksdFrost(){ksdSend('FrostMode',!ksdState.frost);}
 function ksdPower(){if(typeof ksdState.power==='boolean')ksdSend('Power',!ksdState.power);}
 ksdRender();
 </script>
