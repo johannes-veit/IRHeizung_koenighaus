@@ -1,4 +1,4 @@
-# KoenighausSmartDual – 0.2.0 Build 2
+# KoenighausSmartDual – 0.2.1 Build 3
 
 Erste Integrationsversion für IP-Symcon 9.0. Tuya 3.5 über PHP/OpenSSL, ohne Python/Middleware/Cloud im Betrieb. Die native Leseabfrage wurde am Zielgerät durch ein separates Diagnoseskript bestätigt. Dieses Modul selbst muss noch auf der SymBox installiert und getestet werden. Schreibbefehle und DHCP-Adresswechsel wurden noch nicht am echten Gerät erprobt.
 
@@ -35,3 +35,7 @@ Die Bibliothek hat fünf Statusvariablen: Heizung (DP 1), Solltemperatur (DP 2),
 - https://github.com/jasonacox/tinytuya/blob/master/PROTOCOL.md
 - https://github.com/jasonacox/tinytuya/blob/master/tinytuya/core/header.py
 - https://www.symcon.de/de/service/dokumentation/entwicklerbereich/sdk-tools/sdk-php/html-sdk/
+
+## 0.2.1 – Kachelgestaltung
+
+Kompakte Heizungszeile im Stil der Heiz-/Kühlübersicht: türkisfarbener Sollwertregler, Minus/Plus, Soll und Ist rechts, schmale Schalterzeilen und Trennlinien. Der Regler sendet erst bei Abschluss der Änderung einen Sollwert. Bei aktivem Frostschutz bleiben manuelle Bedienelemente gesperrt. Kommunikation und Frostschutzlogik unverändert. Die Darstellung auf der SymBox ist noch praktisch zu prüfen.

@@ -1,48 +1,95 @@
-<div id="ksd" style="font-family:inherit;color:inherit;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:8px;max-width:560px;margin:auto;width:100%;">
+<div id="ksd" style="font-family:inherit;color:inherit;box-sizing:border-box;width:100%;">
 <style>
-#ksd *{box-sizing:border-box} #ksd button{font:inherit;color:inherit;border:1px solid currentColor;border-radius:10px;background:transparent;padding:7px;min-height:36px;cursor:pointer} #ksd button:disabled{opacity:.42;cursor:default} #ksd .reading{font-size:clamp(28px,6vw,46px);font-weight:600;line-height:1.08} #ksd .small{font-size:12px;opacity:.8} #ksd .on{background:#21834c;color:#fff;border-color:#21834c} #ksd .off{opacity:.78} #ksd .row{display:flex;justify-content:space-between;align-items:center;gap:8px} #ksd .value{flex:1;text-align:center} #ksd .muted{opacity:.55}
+#ksd{--ksd-accent:#00bfa9;--ksd-track:#414546;--ksd-line:rgba(127,127,127,.38);font-size:clamp(12px,3.2vw,15px);line-height:1.3}
+#ksd *{box-sizing:border-box}
+#ksd .ksd-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1.65fr) minmax(43px,.64fr) minmax(43px,.64fr);align-items:center;column-gap:5px}
+#ksd .ksd-head{font-size:.77em;opacity:.76;padding:0 0 4px;line-height:1.15}
+#ksd .ksd-row{min-height:44px;border-bottom:1px solid var(--ksd-line);padding:5px 0}
+#ksd .ksd-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ksd .ksd-num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#ksd .ksd-control{display:flex;align-items:center;gap:4px;min-width:0}
+#ksd button{font:inherit;color:inherit;background:transparent;border:0;padding:0;cursor:pointer}
+#ksd button:disabled{opacity:.42;cursor:default}
+#ksd button:focus-visible,#ksd input:focus-visible{outline:2px solid var(--ksd-accent);outline-offset:2px}
+#ksd .ksd-step{color:var(--ksd-accent);font-size:1.5em;line-height:1;min-width:21px;min-height:32px;flex:0 0 21px}
+#ksd .ksd-range{--fill:0%;appearance:none;-webkit-appearance:none;min-width:0;width:100%;height:8px;margin:0;border-radius:10px;background:linear-gradient(to right,var(--ksd-accent) 0%,var(--ksd-accent) var(--fill),var(--ksd-track) var(--fill),var(--ksd-track) 100%);cursor:pointer}
+#ksd .ksd-range::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:17px;height:17px;border-radius:50%;background:var(--ksd-accent);border:0}
+#ksd .ksd-range::-moz-range-thumb{width:17px;height:17px;border-radius:50%;background:var(--ksd-accent);border:0}
+#ksd .ksd-range:disabled{opacity:.43;cursor:default}
+#ksd .ksd-setting{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#ksd .ksd-toggle{display:flex;align-items:center;justify-content:flex-end;gap:9px;min-height:32px;white-space:nowrap}
+#ksd .ksd-switch{position:relative;width:35px;height:19px;border-radius:12px;background:var(--ksd-track);display:inline-block;flex:none}
+#ksd .ksd-switch:after{content:"";position:absolute;top:3px;left:3px;width:13px;height:13px;background:#fff;border-radius:50%;transition:transform .15s}
+#ksd .ksd-toggle[aria-checked="true"] .ksd-switch{background:var(--ksd-accent)}
+#ksd .ksd-toggle[aria-checked="true"] .ksd-switch:after{transform:translateX(16px)}
+#ksd .ksd-footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 8px;padding-top:8px;font-size:.76em;opacity:.78}
+#ksd .ksd-muted{opacity:.5}
+#ksd .ksd-offline{color:#d97706}
+#ksd .ksd-error{font-size:.8em;color:#d97706;overflow-wrap:anywhere;padding-top:4px}
+@media(min-width:650px){#ksd{font-size:15px}#ksd .ksd-grid{grid-template-columns:minmax(0,1.05fr) minmax(0,1.65fr) minmax(65px,.64fr) minmax(65px,.64fr);column-gap:8px}}
 </style>
-<div class="row"><strong>IR-Heizung</strong><span id="ksd-online" class="small">–</span></div>
-<div class="row" style="text-align:center;gap:12px"><div class="value"><div class="small">Isttemperatur</div><div class="reading" id="ksd-temp">–</div></div><div class="value"><div class="small">Solltemperatur</div><div class="reading" id="ksd-set">–</div></div></div>
-<div class="row"><button id="ksd-minus" style="flex:1" onclick="ksdAdjust(-1)">−</button><button id="ksd-power" style="flex:2" onclick="ksdPower()">–</button><button id="ksd-plus" style="flex:1" onclick="ksdAdjust(1)">+</button></div>
-<div class="row"><strong class="small">Frostschutz</strong><button id="ksd-frost" style="flex:1" onclick="ksdFrost()">AUS</button></div>
-<div class="row small"><span id="ksd-mode">–</span><span id="ksd-last">–</span></div>
-<div id="ksd-error" class="small" style="overflow-wrap:anywhere;display:none"></div>
+<div class="ksd-grid ksd-head" aria-hidden="true"><span></span><span></span><span class="ksd-num">Soll</span><span class="ksd-num">Ist</span></div>
+<div class="ksd-grid ksd-row">
+ <span class="ksd-label">WC Garage</span>
+ <div class="ksd-control">
+  <button class="ksd-step" id="ksd-minus" aria-label="Solltemperatur senken" onclick="ksdAdjust(-1)">−</button>
+  <input class="ksd-range" id="ksd-range" type="range" min="5" max="30" step="1" value="5" aria-label="Solltemperatur" oninput="ksdPreview(this.value)" onchange="ksdCommit(this.value)" onpointercancel="ksdCancel()" />
+  <button class="ksd-step" id="ksd-plus" aria-label="Solltemperatur erhöhen" onclick="ksdAdjust(1)">+</button>
+ </div>
+ <span class="ksd-num" id="ksd-set">–</span><span class="ksd-num" id="ksd-temp">–</span>
+</div>
+<div class="ksd-setting ksd-row">
+ <span>Heizung</span><button class="ksd-toggle" id="ksd-power" role="switch" aria-label="Heizung" aria-checked="false" onclick="ksdPower()"><span id="ksd-power-label">–</span><span class="ksd-switch" aria-hidden="true"></span></button>
+</div>
+<div class="ksd-setting ksd-row">
+ <span>Frostschutz</span><button class="ksd-toggle" id="ksd-frost" role="switch" aria-label="Frostschutz" aria-checked="false" onclick="ksdFrost()"><span id="ksd-frost-label">AUS</span><span class="ksd-switch" aria-hidden="true"></span></button>
+</div>
+<div class="ksd-footer"><span id="ksd-mode">–</span><span id="ksd-online">–</span></div>
+<div id="ksd-error" class="ksd-error" style="display:none"></div>
 </div>
 <script>
 var ksdState=__INITIAL_STATE__;
-var ksdPending=false, ksdTimeout=null;
+var ksdPending=false,ksdTimeout=null,ksdDraft=null;
+function ksdEl(id){return document.getElementById('ksd-'+id);}
+function ksdReady(){return ksdState.online&&ksdState.control&&!ksdState.frost&&!ksdPending;}
+function ksdRange(t){var r=ksdEl('range');if(!r)return;var v=Number.isInteger(t)?Math.max(5,Math.min(30,t)):5;r.value=v;r.style.setProperty('--fill',((v-5)/25*100)+'%');}
 function ksdRender(){
- var el=function(id){return document.getElementById('ksd-'+id)};
- if(!el('online'))return;
- var s=ksdState, ready=s.online && s.control && !s.frost && !ksdPending;
- el('online').textContent=s.online?'Online':'Offline';
- el('online').style.color=s.online?'#21834c':'#d97706';
- el('temp').textContent=s.temperature===null?'–':s.temperature+' °C';
- el('set').textContent=s.setpoint===null?'–':s.setpoint+' °C';
- el('temp').classList.toggle('muted',!s.online);el('set').classList.toggle('muted',!s.online);
- el('power').textContent=ksdPending?'…':(s.power===null?'–':(s.power?'EIN':'AUS'));
- el('power').className=s.power&&s.online?'on':'off';
- el('power').disabled=!ready||s.power===null;
- el('minus').disabled=!ready||s.setpoint===null||s.setpoint<=5;
- el('plus').disabled=!ready||s.setpoint===null||s.setpoint>=30;
- el('frost').textContent=s.frost?'AUTOMATIK':'AUS';
- el('frost').className=s.frost?'on':'off';
- el('frost').disabled=ksdPending||(!s.control&&!s.frost);
- el('mode').textContent=s.frost?(!s.online?'Frostschutz: keine Verbindung':(s.demand?'Frostschutz: Heizanforderung':'Frostschutz: wartet')):(!s.control?'Nur lesen':(!s.online?'Letzte bekannte Werte':(s.power?'Heizung freigegeben':'Standby')));
- el('last').textContent=s.last;
- el('error').textContent=s.error||'';el('error').style.display=s.error?'block':'none';
+ if(!ksdEl('online'))return;
+ var s=ksdState,ready=ksdReady(),validSet=Number.isInteger(s.setpoint);
+ if(!ready)ksdDraft=null;
+ var shown=ksdDraft===null?s.setpoint:ksdDraft;
+ ksdRange(shown);
+ ksdEl('set').textContent=shown===null?'–':shown+' °C';
+ ksdEl('temp').textContent=s.temperature===null?'–':s.temperature+' °C';
+ ksdEl('set').classList.toggle('ksd-muted',!s.online);ksdEl('temp').classList.toggle('ksd-muted',!s.online);
+ ksdEl('range').disabled=!ready||!validSet;
+ ksdEl('minus').disabled=!ready||!validSet||s.setpoint<=5;
+ ksdEl('plus').disabled=!ready||!validSet||s.setpoint>=30;
+ ksdEl('power').setAttribute('aria-checked',String(s.power===true));
+ ksdEl('power-label').textContent=s.power===null?'–':(s.power?'EIN':'AUS');
+ ksdEl('power').disabled=!ready||s.power===null;
+ ksdEl('frost').setAttribute('aria-checked',String(!!s.frost));
+ ksdEl('frost-label').textContent=s.frost?'AUTOMATIK':'AUS';
+ ksdEl('frost').disabled=ksdPending||(!s.control&&!s.frost);
+ ksdEl('mode').textContent=ksdPending?'Wird übernommen …':(s.frost?(!s.online?'Frostschutz: keine Verbindung':(s.demand?'Frostschutz: Heizanforderung':'Frostschutz: wartet')):(!s.control?'Nur lesen':(!s.online?'Letzte bekannte Werte':(s.power?'Heizung freigegeben':'Standby'))));
+ ksdEl('online').textContent=s.online?'Online':'Offline';
+ ksdEl('online').classList.toggle('ksd-offline',!s.online);
+ ksdEl('online').title='Letzte erfolgreiche Abfrage: '+s.last;
+ ksdEl('error').textContent=s.error||'';ksdEl('error').style.display=s.error?'block':'none';
 }
 function handleMessage(message){
  try{var s=typeof message==='string'?JSON.parse(message):message;if(!s||typeof s.online!=='boolean')return;ksdState=s;ksdPending=false;clearTimeout(ksdTimeout);ksdRender();}catch(e){}
 }
 function ksdSend(ident,value){
- if(ksdPending||(ident==='FrostMode'?(!ksdState.control&&!ksdState.frost):(!ksdState.online||!ksdState.control||ksdState.frost)))return;
- ksdPending=true;ksdRender();
+ if(ksdPending||(ident==='FrostMode'?(!ksdState.control&&!ksdState.frost):(!ksdReady())))return;
+ ksdDraft=null;ksdPending=true;ksdRender();
  ksdTimeout=setTimeout(function(){ksdPending=false;ksdRender();},15000);
  try{requestAction(ident,value);}catch(e){ksdPending=false;clearTimeout(ksdTimeout);ksdRender();}
 }
-function ksdAdjust(delta){if(Number.isInteger(ksdState.setpoint)){var t=ksdState.setpoint+delta;if(t>=5&&t<=30)ksdSend('Setpoint',t);}}
+function ksdPreview(value){if(!ksdReady())return;ksdDraft=Number(value);ksdRange(ksdDraft);ksdEl('set').textContent=ksdDraft+' °C';}
+function ksdCommit(value){var t=Number(value);ksdDraft=null;if(ksdReady()&&Number.isInteger(t)&&t>=5&&t<=30&&t!==ksdState.setpoint)ksdSend('Setpoint',t);else ksdRender();}
+function ksdCancel(){ksdDraft=null;ksdRender();}
+function ksdAdjust(delta){if(Number.isInteger(ksdState.setpoint))ksdCommit(ksdState.setpoint+delta);}
 function ksdFrost(){ksdSend('FrostMode',!ksdState.frost);}
 function ksdPower(){if(typeof ksdState.power==='boolean')ksdSend('Power',!ksdState.power);}
 ksdRender();

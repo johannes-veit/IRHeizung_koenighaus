@@ -410,7 +410,7 @@ class KoenighausSmartDual extends IPSModule
     {
         $dps = $this->ReadAttributeString('DPs');
         $last = $this->ReadAttributeInteger('LastSuccess');
-        return "=== KOENIGHAUS SMART DUAL 0.2.0 / Build 2 ===\n" . date('d.m.Y H:i:s') . "\n" .
+        return "=== KOENIGHAUS SMART DUAL 0.2.1 / Build 3 ===\n" . date('d.m.Y H:i:s') . "\n" .
             'Instanz: #' . $this->InstanceID . "\n" .
             'MAC: ' . $this->MAC() . "\n" .
             'IP: ' . $this->ReadAttributeString('CurrentIP') . "\n" .
