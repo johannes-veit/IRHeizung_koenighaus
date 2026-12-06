@@ -1,4 +1,4 @@
-# KoenighausSmartDual – 0.2.2 Build 4
+# KoenighausSmartDual – 0.2.3 Build 5
 
 Lokale Tuya-3.5-Anbindung für IP-Symcon 9.0. PHP/OpenSSL, ohne Python/Middleware/Cloud im Betrieb. Leseabfrage und grundlegende Bedienung wurden am Zielgerät mit früheren Versionen bestätigt.
 
@@ -36,3 +36,14 @@ MAC-Prüfung und Local-Key-Authentifizierung, DHCP-Suche im lokalen /24 nach Feh
 
 - https://github.com/jasonacox/tinytuya/blob/master/PROTOCOL.md
 - https://www.symcon.de/de/service/dokumentation/entwicklerbereich/sdk-tools/sdk-php/html-sdk/
+
+
+## 0.2.3 – Stabilität und schnelle Bedienung
+
+- Kurzlebiger Befehlsspeicher im Symcon-Buffer: je ein neuester Wunsch für Power, Setpoint und FrostMode; zusätzlich höchstens ein aktiver Befehl. Keine wachsende Warteschlange, keine nach Neustart wiederholten Befehle.
+- Bedienung und Netzwerkzugriff getrennt. Kurzer Mailbox-Lock, separater Geräte-Lock für Poll, Frostschutz und Befehlsworker. Busy bedeutet später bearbeiten, nicht verwerfen. Ein Befehl, der vor dem tatsächlichen Schreiben durch einen neueren Wunsch ersetzt wurde, wird nicht mehr gesendet. Ein bereits gesendeter Befehl kann nicht rückgängig gemacht werden.
+- Kachel sammelt schnelle Eingaben 120 ms, Server fasst sie zusätzlich 250 ms zusammen (maximal 1 s Sammelzeit). Sollwerte werden erst nach Loslassen des Reglers übertragen. Bedienung bleibt während eines Befehls möglich. Bestätigter Heizungszustand und ausstehender Wunsch werden getrennt angezeigt.
+- Mindestens 2 s Abstand zwischen tatsächlichen Power-Schreibversuchen des Moduls. Keine Änderung der Frostgrenzen, Sollwertlogik oder Besitzregeln. Lokale Frostmodusänderungen haben im Befehlsspeicher Vorrang. Frostschaltung wartet auf ausstehende manuelle Befehle.
+- Ausstehende Befehle nach 15 s verwerfen (lokales Frostschutz-AUS bleibt bis zur Verarbeitung erhalten, aber nicht über Neustarts), bei Kommunikationsfehler wartende Netzwerkbefehle verwerfen, kein automatisches Wiederholen nach unbestätigtem Schreibzugriff. Laufende Schreibzugriffe können trotz fehlender Bestätigung wirksam sein. Offline bleibt Frostmodus bedienbar, Geräteaktionen sind nicht freigegeben.
+- 6 s Gesamtlaufzeitbudget pro Tuya-Sitzung bzw. pro Statusabfrage über mehrere IP-Kandidaten, inklusive Paketantworten; ein kompletter Schreibvorgang besteht aus mehreren solchen Sitzungen plus kurzer Wartezeit und ggf. anschließendem DHCP-Scan. Kein permanenter Befehlstimer ohne Arbeit. Polling wird auch nach vorübergehendem Fehler wieder geplant.
+- Die fünf Benutzer-Variablen bleiben erhalten. Reale SymBox-Laufzeit und physische Schaltvorgänge sind gesondert zu prüfen.

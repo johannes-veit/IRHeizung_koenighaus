@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/Tuya35.php';
 require_once __DIR__ . '/FrostPolicy.php';
+require_once __DIR__ . '/CommandQueue.php';
 
 class KoenighausSmartDual extends IPSModule
 {
@@ -26,6 +27,7 @@ class KoenighausSmartDual extends IPSModule
         $this->RegisterAttributeBoolean('FrostOwned', false);
         $this->RegisterAttributeInteger('FrostOwnedSetpoint', 0);
         $this->RegisterTimer('Poll', 0, 'KSD_Poll($_IPS["TARGET"]);');
+        $this->RegisterTimer('Commands', 0, 'KSD_ProcessQueue($_IPS["TARGET"]);');
         $this->ConfigureProfiles();
         $this->RegisterVariableBoolean('Power', 'Heizung', '~Switch', 10);
         $this->RegisterVariableInteger('Setpoint', 'Solltemperatur', 'KSD.Setpoint', 20);
@@ -38,6 +40,12 @@ class KoenighausSmartDual extends IPSModule
     public function ApplyChanges()
     {
         parent::ApplyChanges();
+        $lock = 'KSD_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock, 20000)) {
+            throw new RuntimeException('Konfiguration: laufende Kommunikation bitte abwarten.');
+        }
+        try {
+        $this->ResetQueue();
         $this->SetTimerInterval('Poll', 0);
         $this->SetValue('Online', false);
         $this->ConfigureProfiles();
@@ -72,6 +80,9 @@ class KoenighausSmartDual extends IPSModule
         } catch (Throwable $e) {
             $this->WriteAttributeString('LastError', $e->getMessage());
             $this->SetStatus(104);
+        }
+        } finally {
+            IPS_SemaphoreLeave($lock);
         }
         $this->PublishTile();
     }
@@ -180,7 +191,7 @@ class KoenighausSmartDual extends IPSModule
         $this->WriteAttributeInteger('ScanCursor', $cursor);
     }
 
-    private function OpenSession(string $ip): KSDTuya35
+    private function OpenSession(string $ip, ?float $deadline = null): KSDTuya35
     {
         $arp = $this->ARP();
         if (isset($arp[$ip]) && $arp[$ip] !== $this->MAC()) {
@@ -188,7 +199,7 @@ class KoenighausSmartDual extends IPSModule
         }
         return new KSDTuya35($ip, $this->ReadPropertyString('LocalKey'), function () use ($ip) {
             return ($this->ARP()[$ip] ?? '') === $this->MAC();
-        });
+        }, $deadline);
     }
 
     private function ValidateDPs(array $dps): void
@@ -201,10 +212,12 @@ class KoenighausSmartDual extends IPSModule
     private function ReadDevice(): array
     {
         $lastError = 'Keine passende IP im ARP-Cache.';
+        $deadline = microtime(true) + 6.0;
         foreach (array_slice($this->Candidates(), 0, 3) as $ip) {
             $session = null;
             try {
-                $session = $this->OpenSession($ip);
+                if (microtime(true) >= $deadline) break;
+                $session = $this->OpenSession($ip, $deadline);
                 $dps = $session->Query();
                 $this->ValidateDPs($dps);
                 $this->WriteAttributeString('CurrentIP', $ip);
@@ -247,22 +260,28 @@ class KoenighausSmartDual extends IPSModule
         if (!IPS_SemaphoreEnter($lock, 50)) return;
         try {
             $this->ValidateConfig();
+            if ($this->HasQueuedCommands() && $this->GetTimerInterval('Commands')===0) {
+                $queueLock=$this->QueueLock();
+                if (IPS_SemaphoreEnter($queueLock, 0)) {
+                    try { $this->SaveQueue($this->QueueState()); } finally { IPS_SemaphoreLeave($queueLock); }
+                }
+            }
             try {
                 $dps = $this->ReadDevice();
                 $this->Record($dps);
-                if ($this->ReadPropertyBoolean('EnableControl') && $this->GetValue('FrostMode')) {
+                if ($this->ReadPropertyBoolean('EnableControl') && $this->GetValue('FrostMode') && !$this->HasQueuedCommands()) {
                     $this->ApplyFrost($dps);
                 }
             } catch (Throwable $e) {
                 $this->RecordError($e);
-                $this->ScanBatch();
+                try { $this->ScanBatch(); } catch (Throwable $ignored) { /* polling must continue */ }
             }
             $seconds = max(15, min(600, $this->ReadPropertyInteger('Interval')));
             if (!$this->GetValue('Online')) $seconds = min(15, $seconds);
             $this->SetTimerInterval('Poll', $seconds * 1000);
         } catch (Throwable $e) {
             $this->RecordError($e);
-            $this->SetTimerInterval('Poll', 0);
+            $this->SetTimerInterval('Poll', 15000);
         } finally {
             IPS_SemaphoreLeave($lock);
         }
@@ -276,7 +295,7 @@ class KoenighausSmartDual extends IPSModule
     }
 
     // Same semaphore as Poll and RequestAction; frost may write only DP 1.
-    private function FrostWrite(array $before, bool $target): array
+    private function FrostWrite(array $before, bool $target): ?array
     {
         if ($before[1] === $target) return $before;
         if (!$this->ReadPropertyBoolean('EnableControl') || !$this->GetValue('FrostMode')) {
@@ -284,6 +303,8 @@ class KoenighausSmartDual extends IPSModule
         }
         $session = $this->OpenSession($this->ReadAttributeString('CurrentIP'));
         try {
+            if ($this->HasQueuedCommands() || !$this->ReadPropertyBoolean('EnableControl') || !$this->GetValue('FrostMode')) return null;
+            $this->SetBuffer('LastPowerAttempt', (string)microtime(true));
             $session->WriteDP(1, $target);
         } finally {
             $session->Close();
@@ -306,100 +327,204 @@ class KoenighausSmartDual extends IPSModule
         );
         if (!$plan['owned'] && $this->ReadAttributeBoolean('FrostOwned')) $this->ReleaseFrostOwnership();
 
+        if ($plan['command'] !== 'none' &&
+            ($this->HasQueuedCommands() || microtime(true) - $this->LastPowerAttempt() < KSD_CommandQueue::POWER_GAP)) return;
+
         if ($plan['command'] === 'start') {
             // Only confirmed automatic OFF -> ON grants ownership.
             // If confirmation is lost, never assume that an ON state is ours.
             $after = $this->FrostWrite($dps, true);
-            if ($after[2] === $dps[2]) {
+            if ($after !== null && $after[2] === $dps[2]) {
                 $this->WriteAttributeInteger('FrostOwnedSetpoint', $after[2]);
                 $this->WriteAttributeBoolean('FrostOwned', true);
             }
         } elseif ($plan['command'] === 'stop') {
-            $this->FrostWrite($dps, false);
-            $this->ReleaseFrostOwnership();
+            if ($this->FrostWrite($dps, false) !== null) $this->ReleaseFrostOwnership();
         }
+    }
+
+    private function QueueLock(): string
+    {
+        return 'KSD_QUEUE_' . $this->InstanceID;
+    }
+
+    private function QueueState(): array
+    {
+        $q = json_decode($this->GetBuffer('Commands'), true);
+        return is_array($q) && isset($q['pending'],$q['results'],$q['seq']) ? $q : KSD_CommandQueue::EmptyState();
+    }
+
+    // Only the short mailbox lock is held for these operations; never network I/O.
+    private function SaveQueue(array $q): void
+    {
+        $this->SetBuffer('Commands', json_encode($q, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+        $interval = ($q['pending'] || $q['active'] !== null) ? 250 : 0;
+        if ($this->GetTimerInterval('Commands') !== $interval) $this->SetTimerInterval('Commands', $interval);
+    }
+
+    private function ResetQueue(): void
+    {
+        $lock = $this->QueueLock();
+        if (!IPS_SemaphoreEnter($lock, 500)) throw new RuntimeException('Befehlsspeicher besetzt.');
+        try {
+            $this->SaveQueue(KSD_CommandQueue::EmptyState());
+            $this->SetBuffer('LastPowerAttempt','0');
+        } finally { IPS_SemaphoreLeave($lock); }
+    }
+
+    private function HasQueuedCommands(): bool
+    {
+        $q = $this->QueueState();
+        return count($q['pending']) > 0 || $q['active'] !== null;
+    }
+
+    private function LastPowerAttempt(): float
+    {
+        return (float)$this->GetBuffer('LastPowerAttempt');
     }
 
     private function SetFrostMode(bool $enabled): void
     {
-        $lock = 'KSD_' . $this->InstanceID;
-        if (!IPS_SemaphoreEnter($lock, 100)) throw new RuntimeException('Statusabfrage laeuft. Bitte erneut versuchen.');
-        try {
-            if ($enabled) {
-                $this->ValidateConfig();
-                if (!$this->ReadPropertyBoolean('EnableControl')) throw new RuntimeException('Schreibzugriffe nicht freigegeben.');
-            }
-            if ((bool)$this->GetValue('FrostMode') !== $enabled) {
-                // Never claim an already active heater on mode change.
-                $this->ReleaseFrostOwnership();
-                $this->SetValue('FrostMode', $enabled);
-            }
-            $this->UpdateManualActions();
-            // Disabling sends no command; manual operation was always available.
-            if ($enabled) $this->SetTimerInterval('Poll', 1000);
-        } finally {
-            IPS_SemaphoreLeave($lock);
-            $this->PublishTile();
+        // Called with device semaphore held, no additional locking.
+        if ($enabled) {
+            $this->ValidateConfig();
+            if (!$this->ReadPropertyBoolean('EnableControl')) throw new RuntimeException('Schreibzugriffe nicht freigegeben.');
         }
+        if ((bool)$this->GetValue('FrostMode') !== $enabled) {
+            $this->ReleaseFrostOwnership();
+            $this->SetValue('FrostMode', $enabled);
+        }
+        $this->UpdateManualActions();
+        if ($enabled) $this->SetTimerInterval('Poll', 1000);
     }
 
     public function RequestAction($Ident, $Value)
     {
-        if ($Ident === 'FrostMode') {
-            if (!is_bool($Value)) throw new InvalidArgumentException('Boolean erwartet.');
-            $this->SetFrostMode($Value);
-            return;
-        }
-        if ($Ident === 'Refresh') { $this->Poll(); return; }
-        if (!in_array($Ident, ['Power', 'Setpoint'], true)) throw new InvalidArgumentException('Unbekannte Aktion.');
-        if (!$this->ReadPropertyBoolean('EnableControl')) throw new RuntimeException('Schreibzugriffe nicht freigegeben.');
-        if ($Ident === 'Power' && !is_bool($Value)) throw new InvalidArgumentException('Boolean erwartet.');
-        if ($Ident === 'Setpoint' && (!is_int($Value) || $Value < 5 || $Value > 30)) throw new InvalidArgumentException('Solltemperatur 5 bis 30 °C.');
-        $lock = 'KSD_' . $this->InstanceID;
-        if (!IPS_SemaphoreEnter($lock, 100)) throw new RuntimeException('Statusabfrage laeuft. Bitte erneut versuchen.');
-        $session = null;
-        $error = null;
-        try {
-            $this->ValidateConfig();
-            // Fresh authenticated read before any write, even if the cached state is online.
-            $before = $this->ReadDevice();
-            $this->Record($before);
-            $dp = $Ident === 'Power' ? 1 : 2;
-            // Manual power commands (even ON -> ON) or changed manual setpoints
-            // take priority: the frost controller must not auto-stop this heater.
-            if ($dp === 1 || $before[$dp] !== $Value) {
-                $this->ReleaseFrostOwnership();
+        if ($Ident === 'Refresh') { $this->SetTimerInterval('Poll', 1000); return; }
+        $token = bin2hex(random_bytes(12));
+        if ($Ident === 'QueueCommand') {
+            if (!is_string($Value) || strlen($Value)>256) throw new InvalidArgumentException('Ungueltiger Befehl.');
+            $command = json_decode($Value, true);
+            if (!is_array($command) || !isset($command['ident'],$command['token']) ||
+                !array_key_exists('value',$command) || !is_string($command['ident']) || !is_string($command['token'])) {
+                throw new InvalidArgumentException('Ungueltiger Befehl.');
             }
-            if ($before[$dp] !== $Value) {
-                $session = $this->OpenSession($this->ReadAttributeString('CurrentIP'));
-                try {
-                    $session->WriteDP($dp, $Value);
-                } finally {
-                    $session->Close();
-                    $session = null;
+            $Ident=$command['ident']; $Value=$command['value']; $token=$command['token'];
+        }
+        if (!$this->ReadPropertyBoolean('EnableControl') && !($Ident==='FrostMode' && $Value===false)) {
+            throw new RuntimeException('Schreibzugriffe nicht freigegeben.');
+        }
+        if ($Ident!=='FrostMode' && !$this->GetValue('Online')) throw new RuntimeException('Heizung offline.');
+        $lock=$this->QueueLock();
+        if (!IPS_SemaphoreEnter($lock,100)) throw new RuntimeException('Befehlsspeicher besetzt; bitte erneut bedienen.');
+        try {
+            $q=KSD_CommandQueue::Put($this->QueueState(),$Ident,$Value,$token,microtime(true));
+            $this->SaveQueue($q);
+        } finally { IPS_SemaphoreLeave($lock); }
+        $this->PublishTile();
+    }
+
+    public function ProcessQueue(): void
+    {
+        $deviceLock='KSD_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($deviceLock, 0)) return; // worker will try again, no lost intent
+        $queueLock=$this->QueueLock();
+        $entry=null; $status='ok'; $message=''; $publish=false;
+        try {
+            if (!IPS_SemaphoreEnter($queueLock,100)) return;
+            try {
+                $previous=$this->QueueState();
+                $q=KSD_CommandQueue::Take($previous,microtime(true),$this->LastPowerAttempt());
+                $entry=$q['active'];
+                $publish=$q!==$previous;
+                $this->SaveQueue($q);
+            } finally { IPS_SemaphoreLeave($queueLock); }
+
+            if ($entry===null) return;
+            if ($entry['ident']==='FrostMode') {
+                $this->SetFrostMode($entry['value']);
+            } else {
+                if (!$this->ReadPropertyBoolean('EnableControl') || !$this->GetValue('Online')) {
+                    throw new RuntimeException('Heizung offline oder Schreibfreigabe deaktiviert. Befehl verworfen.');
                 }
-                // No automatic resend. A fresh query is authoritative.
-                IPS_Sleep(300);
-                $after = $this->ReadDevice();
-                $this->Record($after);
-                if ($after[$dp] !== $Value) throw new RuntimeException('Schreibbefehl nicht durch Ruecklesen bestaetigt.');
+                $this->ValidateConfig();
+                $before=$this->ReadDevice();
+                $this->Record($before);
+                $dp=$entry['ident']==='Power'?1:2;
+                $value=$entry['value'];
+                // A fresh user intent arriving during the read supersedes this one.
+                if (KSD_CommandQueue::Superseded($this->QueueState(),$entry)) {
+                    $status='superseded';
+                    return;
+                }
+                if (microtime(true)-$entry['at'] > KSD_CommandQueue::TTL) {
+                    $status='expired'; $message='Befehl abgelaufen; bitte erneut bedienen.';
+                    return;
+                }
+                if ($before[$dp]!==$value) {
+                    $session=$this->OpenSession($this->ReadAttributeString('CurrentIP'));
+                    try {
+                        // Recheck after handshake, before the irreversible device write.
+                        if (KSD_CommandQueue::Superseded($this->QueueState(),$entry)) {
+                            $status='superseded'; return;
+                        }
+                        if (microtime(true)-$entry['at'] > KSD_CommandQueue::TTL || !$this->ReadPropertyBoolean('EnableControl')) {
+                            $status='expired'; $message='Befehl abgelaufen oder Schreibfreigabe deaktiviert.'; return;
+                        }
+                        $this->ReleaseFrostOwnership();
+                        if ($dp===1) $this->SetBuffer('LastPowerAttempt',(string)microtime(true));
+                        $session->WriteDP($dp,$value);
+                    } finally { $session->Close(); }
+                    IPS_Sleep(300);
+                    $after=$this->ReadDevice();
+                    $this->Record($after);
+                    if ($after[$dp]!==$value) throw new RuntimeException('Schreibbefehl nicht durch Ruecklesen bestaetigt.');
+                } elseif ($dp===1) {
+                    $this->ReleaseFrostOwnership(); // explicit manual ON -> ON
+                }
             }
         } catch (Throwable $e) {
-            $error = $e;
-            $this->RecordError($e);
-            $this->SetTimerInterval('Poll', 2000);
+            $status='error';
+            $key=$this->ReadPropertyString('LocalKey');
+            $message=$key===''?$e->getMessage():str_replace($key,'[REDACTED]',$e->getMessage());
+            if ($entry!==null && $entry['ident']!=='FrostMode') {
+                $this->RecordError($e);
+                $this->SetTimerInterval('Poll',2000);
+            }
         } finally {
-            if ($session !== null) $session->Close();
-            IPS_SemaphoreLeave($lock);
-            $this->PublishTile();
+            try {
+                if ($entry!==null && IPS_SemaphoreEnter($queueLock,500)) {
+                    try {
+                        $q=KSD_CommandQueue::Finish($this->QueueState(),$entry,$status,$message);
+                        // No deferred manual writes after communication failure.
+                        if ($status==='error' && $entry['ident']!=='FrostMode') {
+                            foreach ($q['pending'] as $ident=>$pending) {
+                                if ($ident==='FrostMode') continue;
+                                unset($q['pending'][$ident]);
+                                $q=KSD_CommandQueue::Result($q,$pending,'error','Verbindung fehlgeschlagen; Befehl verworfen.');
+                            }
+                        }
+                        $this->SaveQueue($q);
+                    } finally { IPS_SemaphoreLeave($queueLock); }
+                }
+            } finally {
+                IPS_SemaphoreLeave($deviceLock);
+                if ($publish || $entry!==null) $this->PublishTile();
+            }
         }
-        if ($error !== null) throw new RuntimeException('Aktion nicht bestaetigt. Keine automatische Wiederholung.');
     }
 
     private function TileState(): string
     {
+        $stamp=microtime(true);
         $valid = $this->ReadAttributeInteger('LastSuccess') > 0;
+        $q=$this->QueueState();
         return json_encode([
+            'stamp' => $stamp,
+            'pending' => (object)$q['pending'],
+            'active' => $q['active'],
+            'results' => (object)$q['results'],
+            'commandResult' => $q['last'],
             'online' => (bool)$this->GetValue('Online'),
             'power' => $valid ? (bool)$this->GetValue('Power') : null,
             'setpoint' => $valid ? (int)$this->GetValue('Setpoint') : null,
@@ -426,7 +551,8 @@ class KoenighausSmartDual extends IPSModule
     {
         $dps = $this->ReadAttributeString('DPs');
         $last = $this->ReadAttributeInteger('LastSuccess');
-        return "=== KOENIGHAUS SMART DUAL 0.2.2 / Build 4 ===\n" . date('d.m.Y H:i:s') . "\n" .
+        $q=$this->QueueState();
+        return "=== KOENIGHAUS SMART DUAL 0.2.3 / Build 5 ===\n" . date('d.m.Y H:i:s') . "\n" .
             'Instanz: #' . $this->InstanceID . "\n" .
             'MAC: ' . $this->MAC() . "\n" .
             'IP: ' . $this->ReadAttributeString('CurrentIP') . "\n" .
@@ -441,6 +567,8 @@ class KoenighausSmartDual extends IPSModule
             'Letzter Erfolg: ' . ($last ? date('d.m.Y H:i:s', $last) : 'KEINER') . "\n" .
             'Fehler: ' . $this->ReadAttributeString('LastError') . "\n" .
             'Fehlerfolge: ' . $this->ReadAttributeInteger('Failures') . "\n" .
+            'Befehle wartend: ' . count($q['pending']) . ' / aktiv: ' . ($q['active']['ident'] ?? 'KEINER') . "\n" .
+            'Letzter Befehlsstatus: ' . ($q['last']['status'] ?? 'KEINER') . ' ' . ($q['last']['message'] ?? '') . "\n" .
             'DHCP-Suche: ' . ($this->ReadPropertyBoolean('DiscoverDHCP') ? 'JA' : 'NEIN') . "\n" .
             'Scanposition: ' . $this->ReadAttributeInteger('ScanCursor') . "\n" .
             'DPs (letzter bestaetigter Zustand): ' . $dps . "\n" .

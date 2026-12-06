@@ -6,12 +6,16 @@ final class KSDTuya35
     private $socket = null;
     private string $sessionKey = '';
     private int $sequence = 1;
+    private float $deadline;
 
-    public function __construct(string $ip, string $key, callable $verifyMAC)
+    public function __construct(string $ip, string $key, callable $verifyMAC, ?float $deadline = null)
     {
+        $this->deadline = min($deadline ?? INF, microtime(true) + 6.0);
         if (strlen($key) !== 16) throw new RuntimeException('Local Key ungueltig.');
         try {
-            $this->socket = @stream_socket_client('tcp://' . $ip . ':6668', $errno, $errstr, 2, STREAM_CLIENT_CONNECT);
+            $remaining = $this->deadline - microtime(true);
+            if ($remaining <= 0.01) throw new RuntimeException('TCP Verbindungszeit abgelaufen.');
+            $this->socket = @stream_socket_client('tcp://' . $ip . ':6668', $errno, $errstr, min(2, $remaining), STREAM_CLIENT_CONNECT);
             if (!is_resource($this->socket)) throw new RuntimeException('TCP 6668 nicht erreichbar.');
             stream_set_blocking($this->socket, true);
             stream_set_timeout($this->socket, 2);
@@ -45,6 +49,7 @@ final class KSDTuya35
 
     private function ReadExact(int $length, float $deadline): string
     {
+        $deadline = min($deadline, $this->deadline);
         $buffer = '';
         while (strlen($buffer) < $length) {
             $remaining = $deadline - microtime(true);
@@ -69,10 +74,12 @@ final class KSDTuya35
         if ($encrypted === false) throw new RuntimeException('AES-GCM Verschluesselung fehlgeschlagen.');
         $packet = $header . $iv . $encrypted . $tag . pack('N', 0x00009966);
         $offset = 0;
-        $deadline = microtime(true) + 2;
-        stream_set_timeout($this->socket, 2);
+        $deadline = min(microtime(true) + 2, $this->deadline);
         while ($offset < strlen($packet)) {
-            if (microtime(true) >= $deadline) throw new RuntimeException('TCP Sendetimeout.');
+            $remaining = $deadline - microtime(true);
+            if ($remaining <= 0) throw new RuntimeException('TCP Sendetimeout.');
+            $seconds = (int)$remaining;
+            stream_set_timeout($this->socket, $seconds, max(1,(int)(($remaining-$seconds)*1000000)));
             $n = @fwrite($this->socket, substr($packet, $offset));
             if ($n === false || $n === 0) throw new RuntimeException('TCP Sendefehler.');
             $offset += $n;

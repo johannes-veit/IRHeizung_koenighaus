@@ -356,52 +356,83 @@ input[type="range"]:disabled { cursor: default; opacity: .56; }
 </div></div>
 <script>
 var ksdState=__INITIAL_STATE__;
-var ksdPending=false,ksdTimeout=null,ksdDraft=null;
+var ksdLocal={},ksdDraft=null,ksdCounter=0,ksdNotice='';
 function ksdEl(id){return document.getElementById('ksd-'+id);}
-function ksdReady(){return ksdState.online&&ksdState.control&&!ksdPending;}
+function ksdReady(){return ksdState.online&&ksdState.control;}
+function ksdEntry(ident){
+ return ksdLocal[ident]||(ksdState.pending||{})[ident]||(ksdState.active&&ksdState.active.ident===ident?ksdState.active:null);
+}
+function ksdDesired(ident,actual){var p=ksdEntry(ident);return p?p.value:actual;}
 function ksdRange(t){var r=ksdEl('range');if(!r)return;var v=Number.isInteger(t)?Math.max(5,Math.min(30,t)):5;r.value=v;}
 function ksdRender(){
  if(!ksdEl('online'))return;
- var s=ksdState,ready=ksdReady(),validSet=Number.isInteger(s.setpoint);
+ var s=ksdState,ready=ksdReady(),desiredSet=ksdDesired('Setpoint',s.setpoint);
  if(!ready)ksdDraft=null;
- var shown=ksdDraft===null?s.setpoint:ksdDraft;
+ var shown=ksdDraft===null?desiredSet:ksdDraft;
  ksdRange(shown);
  ksdEl('set').textContent=shown===null?'–':shown+' °C';
+ ksdEl('set').title=ksdEntry('Setpoint')?'Bestaetigt: '+s.setpoint+' °C':'Solltemperatur';
  ksdEl('temp').textContent=s.temperature===null?'–':s.temperature+' °C';
  ksdEl('set').classList.toggle('ksd-muted',!s.online);ksdEl('temp').classList.toggle('ksd-muted',!s.online);
- ksdEl('range').disabled=!ready||!validSet;
- ksdEl('minus').disabled=!ready||!validSet||s.setpoint<=5;
- ksdEl('plus').disabled=!ready||!validSet||s.setpoint>=30;
+ ksdEl('range').disabled=!ready||!Number.isInteger(shown);
+ ksdEl('minus').disabled=!ready||!Number.isInteger(shown)||shown<=5;
+ ksdEl('plus').disabled=!ready||!Number.isInteger(shown)||shown>=30;
+ var p=ksdDesired('Power',s.power),f=ksdDesired('FrostMode',s.frost);
+ // Switch position always shows confirmed state; arrow shows the pending intent.
  ksdEl('power').setAttribute('aria-checked',String(s.power===true));
- ksdEl('power-label').textContent=s.power===null?'–':(s.power?'EIN':'AUS');
+ ksdEl('power-label').textContent=s.power===null?'–':(s.power?'EIN':'AUS')+(p!==s.power?' → '+(p?'EIN':'AUS'):'');
  ksdEl('power').disabled=!ready||s.power===null;
  ksdEl('takeover').style.display=s.frost&&s.owned&&s.power===true?'inline-block':'none';
  ksdEl('takeover').disabled=!ready;
  ksdEl('frost').setAttribute('aria-checked',String(!!s.frost));
- ksdEl('frost-label').textContent=s.frost?'AUTOMATIK':'AUS';
- ksdEl('frost').disabled=ksdPending||(!s.control&&!s.frost);
- ksdEl('mode').textContent=ksdPending?'Wird übernommen …':(s.frost?(!s.online?'Frostschutz: keine Verbindung':(s.owned?'Frostschutz: Heizzyklus':(s.power?'Frostschutz: bereit · manuell EIN':'Frostschutz: wartet'))):(!s.control?'Nur lesen':(!s.online?'Letzte bekannte Werte':(s.power?'Heizung freigegeben':'Standby'))));
+ ksdEl('frost-label').textContent=(s.frost?'AUTOMATIK':'AUS')+(f!==s.frost?' → '+(f?'AUTOMATIK':'AUS'):'');
+ ksdEl('frost').disabled=!s.control&&!s.frost;
+ var pending=['Power','Setpoint','FrostMode'].some(function(k){return !!ksdEntry(k);});
+ ksdEl('mode').textContent=pending?'Wird übernommen …':(s.frost?(!s.online?'Frostschutz: keine Verbindung':(s.owned?'Frostschutz: Heizzyklus':(s.power?'Frostschutz: bereit · manuell EIN':'Frostschutz: wartet'))):(!s.control?'Nur lesen':(!s.online?'Letzte bekannte Werte':(s.power?'Heizung freigegeben':'Standby'))));
  ksdEl('online').textContent=s.online?'Online':'Offline';
  ksdEl('online').classList.toggle('ksd-offline',!s.online);
  ksdEl('online').title='Letzte erfolgreiche Abfrage: '+s.last;
- ksdEl('error').textContent=s.error||'';ksdEl('error').style.display=s.error?'block':'none';
+ var cr=s.commandResult,err=s.error||ksdNotice||(!pending&&cr&&['error','expired'].indexOf(cr.status)>=0?cr.message:'');
+ ksdEl('error').textContent=err||'';ksdEl('error').style.display=err?'block':'none';
 }
 function handleMessage(message){
- try{var s=typeof message==='string'?JSON.parse(message):message;if(!s||typeof s.online!=='boolean')return;ksdState=s;ksdPending=false;clearTimeout(ksdTimeout);ksdRender();}catch(e){}
+ try{
+  var s=typeof message==='string'?JSON.parse(message):message;
+  if(!s||typeof s.online!=='boolean'||(s.stamp&&ksdState.stamp&&s.stamp<ksdState.stamp))return;
+  ksdState=s;
+  Object.keys(ksdLocal).forEach(function(k){
+   var l=ksdLocal[k],p=(s.pending||{})[k],a=s.active,r=(s.results||{})[k];
+   if((p&&p.token===l.token)||(a&&a.token===l.token)||(r&&r.token===l.token)){
+    clearTimeout(l.send);clearTimeout(l.timeout);delete ksdLocal[k];
+   }
+  });
+  ksdRender();
+ }catch(e){}
 }
 function ksdSend(ident,value){
- if(ksdPending||(ident==='FrostMode'?(!ksdState.control&&!ksdState.frost):(!ksdReady())))return;
- ksdDraft=null;ksdPending=true;ksdRender();
- ksdTimeout=setTimeout(function(){ksdPending=false;ksdRender();},15000);
- try{requestAction(ident,value);}catch(e){ksdPending=false;clearTimeout(ksdTimeout);ksdRender();}
+ if(ident==='FrostMode'?(!ksdState.control&&!ksdState.frost):(!ksdReady()))return;
+ ksdNotice='';
+ var old=ksdLocal[ident];if(old){clearTimeout(old.send);clearTimeout(old.timeout);}
+ var token=Date.now().toString(36)+'_'+(++ksdCounter).toString(36)+'_'+Math.random().toString(36).slice(2,10);
+ var l={value:value,token:token};ksdLocal[ident]=l;ksdDraft=null;
+ l.send=setTimeout(function(){
+  if(ksdLocal[ident]!==l)return;
+  try{requestAction('QueueCommand',JSON.stringify({ident:ident,value:value,token:token}));}
+  catch(e){clearTimeout(l.timeout);delete ksdLocal[ident];ksdNotice='Befehl nicht angenommen. Bitte erneut bedienen.';ksdRender();}
+ },120);
+ l.timeout=setTimeout(function(){
+  if(ksdLocal[ident]!==l)return;
+  clearTimeout(l.send);delete ksdLocal[ident];ksdNotice='Keine Annahmebestätigung. Status prüfen.';ksdRender();
+ },8000);
+ ksdRender();
 }
 function ksdPreview(value){if(!ksdReady())return;ksdDraft=Number(value);ksdRange(ksdDraft);ksdEl('set').textContent=ksdDraft+' °C';}
-function ksdCommit(value){var t=Number(value);ksdDraft=null;if(ksdReady()&&Number.isInteger(t)&&t>=5&&t<=30&&t!==ksdState.setpoint)ksdSend('Setpoint',t);else ksdRender();}
+function ksdCommit(value){var t=Number(value),old=ksdDesired('Setpoint',ksdState.setpoint);ksdDraft=null;if(ksdReady()&&Number.isInteger(t)&&t>=5&&t<=30&&t!==old)ksdSend('Setpoint',t);else ksdRender();}
 function ksdCancel(){ksdDraft=null;ksdRender();}
-function ksdAdjust(delta){if(Number.isInteger(ksdState.setpoint))ksdCommit(ksdState.setpoint+delta);}
-function ksdFrost(){ksdSend('FrostMode',!ksdState.frost);}
+function ksdAdjust(delta){var t=ksdDesired('Setpoint',ksdState.setpoint);if(Number.isInteger(t))ksdCommit(t+delta);}
+function ksdFrost(){ksdSend('FrostMode',!ksdDesired('FrostMode',ksdState.frost));}
 function ksdTakeover(){ksdSend('Power',true);}
-function ksdPower(){if(typeof ksdState.power==='boolean')ksdSend('Power',!ksdState.power);}
+function ksdPower(){var p=ksdDesired('Power',ksdState.power);if(typeof p==='boolean')ksdSend('Power',!p);}
 ksdRender();
 </script>
 </body></html>
